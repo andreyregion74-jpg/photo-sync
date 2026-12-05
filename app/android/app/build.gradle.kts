@@ -34,6 +34,10 @@ android {
             // TODO: Add your own signing config for the release build.
             // Signing with the debug keys for now, so `flutter run --release` works.
             signingConfig = signingConfigs.getByName("debug")
+            // R8 needs more RAM than this 8 GB PC can give Gradle; for a
+            // sideloaded personal app a larger APK is fine.
+            isMinifyEnabled = false
+            isShrinkResources = false
         }
     }
 }

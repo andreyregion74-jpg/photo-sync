@@ -1,17 +1,58 @@
-# photo_sync
+# Photo Sync — приложение для телефона
 
-A new Flutter project.
+Отправляет снимки и видео с камеры телефона на компьютер с программой
+Photo Sync (`../receiver`) по домашней Wi-Fi сети. На ПК файлы раскладываются
+по годам, дубли не сохраняются. Приложение только читает галерею и ничего
+на телефоне не удаляет.
 
-## Getting Started
+## Сборка APK
 
-This project is a starting point for a Flutter application.
+Нужны Flutter (`C:\flutter`) и Android SDK с NDK 28.2 (ставится через
+Android Studio → SDK Manager или `sdkmanager "ndk;28.2.13676358"`).
 
-A few resources to get you started if this is your first Flutter project:
+```powershell
+.\build_apk.ps1
+```
 
-- [Learn Flutter](https://docs.flutter.dev/get-started/learn-flutter)
-- [Write your first Flutter app](https://docs.flutter.dev/get-started/codelab)
-- [Flutter learning resources](https://docs.flutter.dev/reference/learning-resources)
+Результат: `dist\photo-sync.apk`. Он подписан отладочным ключом — этого
+достаточно, чтобы поставить его на свой телефон, но не для Google Play.
 
-For help getting started with Flutter development, view the
-[online documentation](https://docs.flutter.dev/), which offers tutorials,
-samples, guidance on mobile development, and a full API reference.
+Gradle ограничен 3 ГБ памяти (`android/gradle.properties`), потому что на
+этом ПК 8 ГБ ОЗУ; с лимитом 8 ГБ сборка падала.
+
+## Установка на телефон
+
+Вариант 1 — по кабелю: включите на телефоне «Отладку по USB»
+(Настройки → О телефоне → 7 раз нажать «Номер сборки» → Для разработчиков),
+подключите кабель и выполните:
+
+```powershell
+& "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe" install -r dist\photo-sync.apk
+```
+
+Вариант 2 — скопируйте `photo-sync.apk` на телефон и откройте его в
+«Файлах»; разрешите установку из этого источника.
+
+## Первый запуск
+
+1. На ПК в трее Photo Sync → «Подключить телефон» — откроется QR-код.
+2. В приложении наведите камеру на код.
+3. Разрешите доступ к фото и видео (лучше «Разрешить все», иначе часть
+   снимков не будет видна), уведомления и работу без ограничений батареи.
+4. Отправка начнётся сама. Дальше приложение раз в 15 минут проверяет
+   новые снимки, когда телефон в Wi-Fi.
+
+## Что отправляется
+
+Только файлы из `DCIM/Camera` — снимки и видео камеры. Скриншоты, картинки
+из мессенджеров и загрузки не отправляются.
+
+## Тесты
+
+```powershell
+C:\flutter\bin\flutter.bat test
+```
+
+Тесты связи запускают настоящий приёмник (`go run ./cmd/testserver` в
+`../receiver`), поэтому нужен Go. Не запускайте тесты одновременно со
+сборкой APK: Flutter держит общий замок и тесты будут ждать.
