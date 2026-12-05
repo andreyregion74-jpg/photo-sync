@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -27,7 +28,11 @@ class SyncRunner {
     required this.sent,
     required this.dir,
     DateTime Function()? now,
+    this.heartbeat = const Duration(minutes: 1),
   }) : now = now ?? DateTime.now;
+
+  /// How often a running sync refreshes the lock's time stamp.
+  final Duration heartbeat;
 
   final PairingStore store;
   final Future<bool> Function() onWifi;
@@ -37,10 +42,22 @@ class SyncRunner {
   final Directory dir;
   final DateTime Function() now;
 
-  static const staleLock = Duration(minutes: 30);
+  /// A lock not refreshed for this long was left by a killed run.
+  static const staleLock = Duration(minutes: 5);
   static bool _running = false;
+  Timer? _beat;
 
-  File get _lock => File('${dir.path}${Platform.pathSeparator}sync.lock');
+  static File _lockFile(Directory d) => File('${d.path}${Platform.pathSeparator}sync.lock');
+  File get _lock => _lockFile(dir);
+
+  /// Frees the lock of a run the system is stopping (WorkManager onTaskStopped).
+  static Future<void> releaseLock(Directory dir) async {
+    try {
+      await _lockFile(dir).delete();
+    } on FileSystemException {
+      // already gone
+    }
+  }
   static File _statusFile(Directory d) => File('${d.path}${Platform.pathSeparator}last_status.json');
 
   Future<bool> _acquire() async {
@@ -54,16 +71,20 @@ class SyncRunner {
       await _lock.writeAsString(''); // abandoned by a killed run: take it over
     }
     _running = true;
+    _beat = Timer.periodic(heartbeat, (_) {
+      try {
+        _lock.setLastModifiedSync(DateTime.now());
+      } on FileSystemException {
+        // lock removed by releaseLock; nothing to refresh
+      }
+    });
     return true;
   }
 
   Future<void> _release() async {
+    _beat?.cancel();
     _running = false;
-    try {
-      await _lock.delete();
-    } on FileSystemException {
-      // already gone
-    }
+    await releaseLock(dir);
   }
 
   /// Returns null if another sync is already running.
@@ -74,20 +95,30 @@ class SyncRunner {
       if (!await onWifi()) return SyncReport(SyncStatus.stopped);
       final p = await store.load();
       if (p == null) return SyncReport(SyncStatus.unpaired);
-      api = await connect(p);
+      try {
+        api = await connect(p);
+      } on UnauthorizedException {
+        // the PC owner pressed «Отключить телефоны»
+        return await _unpair(await sent());
+      } on PcUnavailableException {
+        return await _finish(SyncReport(SyncStatus.pcUnavailable), 0);
+      }
       if (api == null) return await _finish(SyncReport(SyncStatus.pcUnavailable), 0);
       final list = await items();
       final s = await sent();
       final r = await SyncEngine(api, Uploader(api), s).run(list, onProgress: onProgress, shouldStop: shouldStop);
-      if (r.status == SyncStatus.unpaired) {
-        await store.clear();
-        await s.clear();
-      }
+      if (r.status == SyncStatus.unpaired) return await _unpair(s, r, list.length);
       return await _finish(r, list.length);
     } finally {
       api?.close();
       await _release();
     }
+  }
+
+  Future<SyncReport> _unpair(SentStore s, [SyncReport? r, int total = 0]) async {
+    await store.clear();
+    await s.clear();
+    return _finish(r ?? SyncReport(SyncStatus.unpaired), total);
   }
 
   Future<SyncReport> _finish(SyncReport r, int total) async {

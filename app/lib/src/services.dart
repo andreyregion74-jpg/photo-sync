@@ -2,6 +2,7 @@ import 'dart:io';
 
 import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:photo_manager/photo_manager.dart';
 import 'package:workmanager/workmanager.dart';
 
@@ -12,6 +13,10 @@ import 'sent_store.dart';
 import 'sync_runner.dart';
 
 final pairingStore = SecurePairingStore();
+
+/// Android 10+ hides photo GPS data from apps without ACCESS_MEDIA_LOCATION.
+/// On older versions the permission does not exist and reads as granted.
+Future<bool> originalsReadable() => Permission.accessMediaLocation.isGranted;
 
 Future<Directory> appDir() => getApplicationSupportDirectory();
 
@@ -29,13 +34,14 @@ Future<SyncRunner> makeRunner({bool background = false}) async {
     // No Activity in a background worker; access was granted in the app.
     await PhotoManager.setIgnorePermissionCheck(true);
   }
+  final dir = await appDir();
   return SyncRunner(
     store: pairingStore,
     onWifi: onLocalNetwork,
     connect: (p) => connect(p, pairingStore, BonsoirBrowser()),
-    items: cameraItems,
+    items: () => cameraItems(File('${dir.path}${Platform.pathSeparator}sizes.json')),
     sent: openSentStore,
-    dir: await appDir(),
+    dir: dir,
   );
 }
 
@@ -45,11 +51,16 @@ const _bgTask = 'photo-sync-periodic';
 void backgroundDispatcher() {
   Workmanager().executeTask((task, input) async {
     try {
+      // Never send files with location stripped (access revoked in Settings).
+      if (!await originalsReadable()) return true;
       await (await makeRunner(background: true)).runOnce();
     } catch (_) {
       // next period will retry
     }
     return true;
+  }, onTaskStopped: (task, reason) async {
+    // Wi-Fi lost or the 10-minute limit: free the lock for the next run.
+    await SyncRunner.releaseLock(await appDir());
   });
 }
 

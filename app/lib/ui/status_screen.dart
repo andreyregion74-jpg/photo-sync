@@ -2,6 +2,8 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import 'package:photo_manager/photo_manager.dart';
+
 import '../src/gallery.dart';
 import '../src/pairing.dart';
 import '../src/services.dart';
@@ -29,12 +31,13 @@ class StatusScreen extends StatefulWidget {
   State<StatusScreen> createState() => _StatusScreenState();
 }
 
-class _StatusScreenState extends State<StatusScreen> {
+class _StatusScreenState extends State<StatusScreen> with WidgetsBindingObserver {
   SyncProgress? _progress;
   LastStatus? _last;
   String? _message;
   bool _running = false;
-  bool _noAccess = false;
+  /// Why sending is blocked until the user changes a setting; null if it is not.
+  String? _blocked;
 
   @override
   void initState() {
@@ -44,15 +47,55 @@ class _StatusScreenState extends State<StatusScreen> {
       iosNotificationOptions: const IOSNotificationOptions(),
       foregroundTaskOptions: ForegroundTaskOptions(eventAction: ForegroundTaskEventAction.nothing()),
     );
+    WidgetsBinding.instance.addObserver(this);
     _firstRun();
   }
 
-  Future<void> _firstRun() async {
-    await _loadLast();
-    if (!await requestGalleryAccess()) {
-      setState(() => _noAccess = true);
-      return;
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Back from Settings: check the permissions again.
+    if (state == AppLifecycleState.resumed && _blocked != null && !_checking) _firstRun(ask: false);
+  }
+
+  /// Null when photos can be sent unaltered and in full; else what to fix.
+  Future<String?> _checkAccess({required bool ask}) async {
+    switch (ask ? await requestGalleryAccess() : await galleryAccess()) {
+      case GalleryAccess.none:
+        return 'Нет доступа к фото. Разрешите его в настройках: Разрешения → Фото и видео → «Разрешить все».';
+      case GalleryAccess.limited:
+        return 'Открыт доступ только к выбранным фото — остальные и новые снимки не отправятся. '
+            'Разрешите в настройках: Разрешения → Фото и видео → «Разрешить все».';
+      case GalleryAccess.full:
     }
+    if (!await originalsReadable() && !(ask && await Permission.accessMediaLocation.request().isGranted)) {
+      return 'Без разрешения на доступ к местоположению в медиафайлах телефон убирает из фото геометки, '
+          'и на компьютер пришли бы изменённые файлы. Разрешите его в настройках.';
+    }
+    return null;
+  }
+
+  bool _checking = false;
+
+  /// [ask]: show permission dialogs. Not on resume: closing a dialog
+  /// resumes the app too, which would ask again in a loop.
+  Future<void> _firstRun({bool ask = true}) async {
+    if (_checking) return;
+    _checking = true;
+    final String? blocked;
+    try {
+      await _loadLast();
+      blocked = await _checkAccess(ask: ask);
+    } finally {
+      _checking = false;
+    }
+    if (mounted) setState(() => _blocked = blocked);
+    if (blocked != null) return;
     await FlutterForegroundTask.requestNotificationPermission();
     if (!await Permission.ignoreBatteryOptimizations.isGranted) {
       await Permission.ignoreBatteryOptimizations.request();
@@ -139,9 +182,11 @@ class _StatusScreenState extends State<StatusScreen> {
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           Text('Компьютер: ${widget.pairing.pc}', style: Theme.of(context).textTheme.titleLarge),
           const SizedBox(height: 24),
-          if (_noAccess)
-            const Text('Нет доступа к фото. Разрешите его в настройках телефона: Приложения → Photo Sync → Разрешения.',
-                style: TextStyle(fontSize: 16)),
+          if (_blocked != null) ...[
+            Text(_blocked!, style: const TextStyle(fontSize: 16)),
+            const SizedBox(height: 8),
+            OutlinedButton(onPressed: PhotoManager.openSetting, child: const Text('Открыть настройки')),
+          ],
           if (p != null) ...[
             Text('Отправлено ${p.sent + p.skipped} из ${p.total}', style: const TextStyle(fontSize: 18)),
             const SizedBox(height: 8),
@@ -158,7 +203,7 @@ class _StatusScreenState extends State<StatusScreen> {
             ),
           const Spacer(),
           FilledButton(
-            onPressed: _running || _noAccess ? null : _sync,
+            onPressed: _running || _blocked != null ? null : _sync,
             child: Padding(
               padding: const EdgeInsets.all(12),
               child: Text(_running ? 'Отправляю…' : 'Отправить сейчас', style: const TextStyle(fontSize: 18)),

@@ -93,13 +93,62 @@ void main() {
     expect(sent.count, 0);
   });
 
-  test('stale lock older than 30 min is taken over', () async {
+  test('stale lock older than 5 min is taken over, younger is respected', () async {
     final lock = File('${dir.path}${Platform.pathSeparator}sync.lock');
     await lock.writeAsString('x');
-    final later = DateTime.now().add(const Duration(minutes: 31));
-    expect(await runner(now: () => later).runOnce(), isNotNull);
+    expect(await runner(now: () => DateTime.now().add(const Duration(minutes: 4))).runOnce(), isNull);
+    expect(await runner(now: () => DateTime.now().add(const Duration(minutes: 6))).runOnce(), isNotNull);
+  });
+
+  test('lock is kept fresh while a long run is going', () async {
+    final lock = File('${dir.path}${Platform.pathSeparator}sync.lock');
+    final gate = Completer<List<MediaItem>>();
+    final r = SyncRunner(
+      store: store,
+      onWifi: () async => true,
+      connect: (p) async => FakeApi(),
+      items: () => gate.future,
+      sent: () async => sent,
+      dir: dir,
+      heartbeat: const Duration(milliseconds: 200),
+    );
+    final run = r.runOnce();
+    await Future<void>.delayed(const Duration(milliseconds: 100));
+    final first = await lock.lastModified();
+    await Future<void>.delayed(const Duration(milliseconds: 2200));
+    expect((await lock.lastModified()).isAfter(first), isTrue);
+    gate.complete([one()]);
+    await run;
+  });
+
+  test('releaseLock frees a lock left by a stopped worker', () async {
+    final lock = File('${dir.path}${Platform.pathSeparator}sync.lock');
     await lock.writeAsString('x');
-    expect(await runner().runOnce(), isNull, reason: 'fresh lock is respected');
+    await SyncRunner.releaseLock(dir);
+    expect(await runner().runOnce(), isNotNull);
+  });
+
+  SyncRunner throwing(Object e) => SyncRunner(
+        store: store,
+        onWifi: () async => true,
+        connect: (p) async => throw e,
+        items: () async => [one()],
+        sent: () async => sent,
+        dir: dir,
+      );
+
+  test('401 while connecting (PC revoked phones) → unpaired, cleared', () async {
+    await sent.add('old');
+    final r = await throwing(UnauthorizedException()).runOnce();
+    expect(r!.status, SyncStatus.unpaired);
+    expect(await store.load(), isNull);
+    expect(sent.count, 0);
+  });
+
+  test('503 while connecting (PC folder missing) → pcUnavailable', () async {
+    final r = await throwing(PcUnavailableException()).runOnce();
+    expect(r!.status, SyncStatus.pcUnavailable);
+    expect(await store.load(), isNotNull);
   });
 
   test('last status is saved', () async {
