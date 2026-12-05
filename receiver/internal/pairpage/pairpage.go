@@ -111,5 +111,23 @@ func Handler(build func() Payload) http.Handler {
 		w.Header().Set("Cache-Control", "no-store")
 		json.NewEncoder(w).Encode(build())
 	})
-	return mux
+	return localOnly(mux)
+}
+
+// localOnly refuses requests that did not come from this PC's own browser
+// tab or a local tool: a foreign Host header means DNS rebinding, and a
+// cross-site fetch means some web page is trying to read or reset the code.
+func localOnly(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		host := r.Host
+		if h, _, err := net.SplitHostPort(host); err == nil {
+			host = h
+		}
+		site := r.Header.Get("Sec-Fetch-Site")
+		if (host != "127.0.0.1" && host != "localhost") || (site != "" && site != "none" && site != "same-origin") {
+			http.Error(w, "forbidden", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
