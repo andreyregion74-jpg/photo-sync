@@ -3,6 +3,7 @@ package store
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -66,5 +67,28 @@ func TestPlaceZeroTimeUsesThisYear(t *testing.T) {
 	want := filepath.Join(time.Now().Format("2006"), "a.jpg")
 	if rel != want {
 		t.Fatalf("%q", rel)
+	}
+}
+
+func TestPlaceLongAndEmojiNames(t *testing.T) {
+	photo, tmp := t.TempDir(), t.TempDir()
+	names := []string{
+		"x." + strings.Repeat("a", 300),
+		strings.Repeat("😀", 150) + ".jpg",
+		strings.Repeat("Я", 400) + ".jpeg",
+	}
+	for _, n := range names {
+		for i := 0; i < 2; i++ { // second copy needs the " (1)" suffix to fit too
+			rel, err := Place(photo, tmpFile(t, tmp, n), n, taken)
+			if err != nil {
+				t.Fatalf("%.20q… copy %d: %v", n, i, err)
+			}
+			if _, err := os.Stat(filepath.Join(photo, rel)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if got := SafeName(strings.Repeat("😀", 150) + ".jpg"); !strings.HasSuffix(got, ".jpg") {
+		t.Fatalf("extension lost: %q", got)
 	}
 }

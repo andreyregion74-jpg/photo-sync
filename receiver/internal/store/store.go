@@ -11,10 +11,37 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf16"
 	"unicode/utf8"
 )
 
-const maxNameRunes = 150
+// Windows limits a path component to 255 UTF-16 units; stay well below and
+// leave room for a " (9999)" suffix.
+const (
+	maxNameUnits = 200
+	maxExtUnits  = 16
+	suffixRoom   = len(" (9999)")
+)
+
+func utf16Len(s string) int {
+	n := 0
+	for _, r := range s {
+		n += utf16.RuneLen(r)
+	}
+	return n
+}
+
+// truncUTF16 cuts s to at most max UTF-16 units without splitting a rune.
+func truncUTF16(s string, max int) string {
+	n := 0
+	for i, r := range s {
+		if n+utf16.RuneLen(r) > max {
+			return s[:i]
+		}
+		n += utf16.RuneLen(r)
+	}
+	return s
+}
 
 var reserved = map[string]bool{"CON": true, "PRN": true, "AUX": true, "NUL": true}
 
@@ -41,9 +68,13 @@ func SafeName(name string) string {
 		return "file"
 	}
 	ext := filepath.Ext(name)
-	stem := strings.TrimSuffix(name, ext)
-	if r := []rune(stem); len(r) > maxNameRunes {
-		stem = string(r[:maxNameRunes])
+	if utf16Len(ext) > maxExtUnits {
+		ext = "" // not a real extension: keep it as part of the name
+	}
+	stem := truncUTF16(strings.TrimSuffix(name, ext), maxNameUnits-utf16Len(ext)-suffixRoom)
+	stem = strings.TrimRight(stem, ". ")
+	if stem == "" {
+		stem = "file"
 	}
 	if base, _, _ := strings.Cut(stem, "."); reserved[strings.ToUpper(base)] {
 		stem = "_" + stem
