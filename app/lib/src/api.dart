@@ -66,7 +66,7 @@ class ApiClient {
   ApiClient(this.host, this.port, this.fp, {this.token, this.timeout = const Duration(seconds: 10)})
       : _http = HttpClient(context: SecurityContext(withTrustedRoots: false)) {
     _http.connectionTimeout = timeout;
-    _http.badCertificateCallback = (cert, _, __) => sha256.convert(cert.der).toString() == fp;
+    _http.badCertificateCallback = (cert, _, _) => sha256.convert(cert.der).toString() == fp;
   }
 
   final String host;

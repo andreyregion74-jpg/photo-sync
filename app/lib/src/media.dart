@@ -14,7 +14,7 @@ class MediaItem {
   /// Reads bytes [start, end) of the original file.
   final Stream<List<int>> Function(int start, int end) openRead;
 
-  /// "<name>|<size>|<taken unix ms or 0>", as in docs/protocol.md.
+  /// `<name>|<size>|<taken unix ms or 0>`, as in docs/protocol.md.
   String get key => '$name|$size|${taken?.millisecondsSinceEpoch ?? 0}';
 }
 
