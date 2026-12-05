@@ -89,7 +89,8 @@ func (x *Index) Count() int {
 	return len(x.byHash)
 }
 
-// Add appends e to the file (with fsync) and to memory.
+// Add records e in memory, then appends it to the file with fsync. Memory is
+// updated even if the disk write fails, so this run never stores a duplicate.
 func (x *Index) Add(e Entry) error {
 	b, err := json.Marshal(e)
 	if err != nil {
@@ -97,14 +98,11 @@ func (x *Index) Add(e Entry) error {
 	}
 	x.mu.Lock()
 	defer x.mu.Unlock()
+	x.put(e)
 	if _, err := x.f.Write(append(b, '\n')); err != nil {
 		return err
 	}
-	if err := x.f.Sync(); err != nil {
-		return err
-	}
-	x.put(e)
-	return nil
+	return x.f.Sync()
 }
 
 // Close releases the file.

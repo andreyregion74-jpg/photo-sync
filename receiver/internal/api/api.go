@@ -4,10 +4,13 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
+	"time"
 
 	"photosync/internal/index"
 	"photosync/internal/pairing"
@@ -50,13 +53,18 @@ func reply(w http.ResponseWriter, code int, v any) {
 	json.NewEncoder(w).Encode(v)
 }
 
-func fail(w http.ResponseWriter, code int, msg string) { reply(w, code, map[string]string{"error": msg}) }
+func fail(w http.ResponseWriter, code int, msg string) {
+	reply(w, code, map[string]string{"error": msg})
+}
 
 func readJSON(w http.ResponseWriter, r *http.Request, v any) bool {
+	rc := http.NewResponseController(w)
+	rc.SetReadDeadline(time.Now().Add(idleTimeout))
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxJSON)).Decode(v); err != nil {
-		fail(w, http.StatusBadRequest, "bad_json")
+		fail(w, http.StatusBadRequest, "bad_json") // deadline stays: a trickled body cannot hang the drain
 		return false
 	}
+	rc.SetReadDeadline(time.Time{})
 	return true
 }
 
@@ -145,7 +153,13 @@ func (s *server) write(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "bad_offset")
 		return
 	}
-	n, res, err := s.up.Write(r.PathValue("id"), off, r.Body)
+	body := newIdleBody(w, r.Body)
+	n, res, err := s.up.Write(r.PathValue("id"), off, body, body.abort)
+	if err == nil {
+		// Body fully read: lift the deadline for the next keep-alive request.
+		// On error it stays, so the server's drain of the unread body cannot hang.
+		body.rc.SetReadDeadline(time.Time{})
+	}
 	switch {
 	case errors.Is(err, upload.ErrOffset):
 		reply(w, http.StatusConflict, map[string]int64{"offset": n})
@@ -162,4 +176,35 @@ func (s *server) write(w http.ResponseWriter, r *http.Request) {
 	default:
 		reply(w, http.StatusOK, map[string]int64{"offset": n})
 	}
+}
+
+// idleTimeout cuts a request whose body stops arriving (phone left Wi-Fi).
+var idleTimeout = 60 * time.Second
+
+// idleBody renews the connection's read deadline before every read, so a
+// body that stops arriving fails after idleTimeout, and abort() makes a read
+// that is already blocked return at once.
+type idleBody struct {
+	r       io.Reader
+	rc      *http.ResponseController
+	aborted atomic.Bool
+}
+
+func newIdleBody(w http.ResponseWriter, r io.Reader) *idleBody {
+	return &idleBody{r: r, rc: http.NewResponseController(w)}
+}
+
+var errAborted = errors.New("api: upload replaced by a newer request")
+
+func (b *idleBody) Read(p []byte) (int, error) {
+	b.rc.SetReadDeadline(time.Now().Add(idleTimeout))
+	if b.aborted.Load() { // checked after setting: abort's deadline always wins
+		return 0, errAborted
+	}
+	return b.r.Read(p)
+}
+
+func (b *idleBody) abort() {
+	b.aborted.Store(true)
+	b.rc.SetReadDeadline(time.Now())
 }
