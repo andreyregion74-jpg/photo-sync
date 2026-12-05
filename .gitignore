@@ -1,2 +1,7 @@
 .superpowers/
 receiver/dist/
+
+# Flutter
+app/build/
+app/.dart_tool/
+app/dist/
